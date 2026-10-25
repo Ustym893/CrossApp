@@ -1,46 +1,29 @@
-﻿using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Core;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
-const string student = "Перепелиця Устим-Олег Анатолійович, група ФЕІ-35";
-const string domain = "Склад (товари, партії, залишки, переміщення)";
+// Уся інформація про середовище збирається в Core. Тут лише виклик і форматування.
+EnvironmentReport report = EnvironmentInfo.Collect();
 
 if (args.Contains("--json"))
 {
-    var info = new
-    {
-        App = "CrossApp",
-        Student = student,
-        OSDescription = RuntimeInformation.OSDescription,
-        OSVersion = Environment.OSVersion.ToString(),
-        ProcessArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
-        ClrVersion = Environment.Version.ToString(),
-        Runtime = RuntimeInformation.FrameworkDescription,
-        BaseDirectory = AppContext.BaseDirectory,
-        CurrentDirectory = Environment.CurrentDirectory,
-        Domain = domain
-    };
-
     var options = new JsonSerializerOptions
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping // читабельна кирилиця
     };
 
-    Console.WriteLine(JsonSerializer.Serialize(info, options)); // один рядок
+    Console.WriteLine(JsonSerializer.Serialize(report, options)); // один рядок
     return;
 }
 
-Console.WriteLine("CrossApp – практикум з крос-платформного програмування");
-Console.WriteLine($"Студент: {student}");
+Console.WriteLine("CrossApp – інформація про середовище");
 Console.WriteLine(new string('-', 52));
-Console.WriteLine($"ОС (OSDescription)  : {RuntimeInformation.OSDescription}");
-Console.WriteLine($"ОС (Environment)    : {Environment.OSVersion}");
-Console.WriteLine($"Архітектура процесу : {RuntimeInformation.ProcessArchitecture}");
-Console.WriteLine($"Версія .NET (CLR)   : {Environment.Version}");
-Console.WriteLine($"Runtime             : {RuntimeInformation.FrameworkDescription}");
-Console.WriteLine($"Каталог застосунку  : {AppContext.BaseDirectory}");
-Console.WriteLine($"Поточний каталог    : {Environment.CurrentDirectory}");
-Console.WriteLine(new string('-', 52));
-Console.WriteLine($"Предметна область: {domain}");
+Console.WriteLine($"ОС              : {report.OsDescription}");
+Console.WriteLine($"Runtime         : {report.FrameworkDescription}");
+Console.WriteLine($"Архітектура     : {report.ProcessArchitecture}");
+Console.WriteLine($"RID (визначено) : {report.DetectedRid}");
+Console.WriteLine($"RID (від .NET)  : {report.ReportedRid}");
+Console.WriteLine($"Збірка Core     : {report.BuildNote}");
+Console.WriteLine($"Каталог         : {report.BaseDirectory}");

@@ -1,12 +1,23 @@
 using System.Text;
+using Core.Domain;
 using Core.Dto;
 using Core.Import;
+using Core.Services;
 
 Console.OutputEncoding = Encoding.UTF8;
 
-// Аргументи: шлях до файлу (інакше data/sample.csv) і необов'язковий прапорець --catalog
-// (файл з рядками двох видів: P — товар, W — склад).
+// Без аргументів: сценарії доменної моделі (лабораторна 4).
+// З аргументами: імпорт файлу (лабораторна 3). Прапорці:
+//   --catalog  файл з рядками двох видів: P — товар, W — склад;
+//   --domain   після імпорту перетворити записи на сутності Product.
+if (args.Length == 0)
+{
+    RunDomainDemo();
+    return 0;
+}
+
 bool useCatalog = args.Contains("--catalog");
+bool useDomain = args.Contains("--domain");
 string path = args.FirstOrDefault(a => !a.StartsWith("--")) ?? Path.Combine("data", "sample.csv");
 
 if (!File.Exists(path))
@@ -17,7 +28,7 @@ if (!File.Exists(path))
 
 try
 {
-    return useCatalog ? RunCatalog(path) : RunProducts(path);
+    return useCatalog ? RunCatalog(path) : RunProducts(path, useDomain);
 }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 {
@@ -25,7 +36,104 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     return 2;
 }
 
-static int RunProducts(string file)
+static void RunDomainDemo()
+{
+    Console.WriteLine("=== Сценарій 1: успіх ===");
+    Product product = Product.Create("P-001", "sku-001", "Цемент М400 25кг", "шт", 100);
+    Console.WriteLine(product);
+    product.RegisterArrival(50);
+    Console.WriteLine(product);
+    product.Issue(30);
+    Console.WriteLine(product);
+    PrintMovements(product);
+
+    Console.WriteLine();
+    Console.WriteLine("=== Сценарій 2: порушення інваріантів ===");
+    TryDo("порожній ідентифікатор", () => Product.Create("", "SKU-002", "Пісок", "т", 10));
+    TryDo("порожній SKU", () => Product.Create("P-002", "   ", "Пісок", "т", 10));
+    TryDo("порожня назва", () => Product.Create("P-002", "SKU-002", "", "т", 10));
+    TryDo("порожня одиниця виміру", () => Product.Create("P-002", "SKU-002", "Пісок", "", 10));
+    TryDo("від'ємний залишок", () => Product.Create("P-003", "SKU-003", "Цегла", "шт", -5));
+    TryDo("прихід 0 одиниць", () => product.RegisterArrival(0));
+    TryDo("видача -10 одиниць", () => product.Issue(-10));
+    TryDo("видача більша за залишок", () => product.Issue(1000));
+    TryDo("переповнення залишку", () => product.RegisterArrival(int.MaxValue));
+
+    Console.WriteLine();
+    Console.WriteLine("Стан після всіх відмов не змінився:");
+    Console.WriteLine(product);
+    PrintMovements(product);
+
+    Console.WriteLine();
+    Console.WriteLine("=== ToDto / FromDto ===");
+    ProductDto dto = product.ToDto();
+    Console.WriteLine(dto);
+    Console.WriteLine(Product.FromDto(dto));
+    Console.WriteLine(Product.FromDto(dto with { Status = "Blocked" }));
+    TryDo("пошкоджений DTO", () => Product.FromDto(dto with { Quantity = -5 }));
+    TryDo("невідомий стан у DTO", () => Product.FromDto(dto with { Status = "Lost" }));
+    TryDo("знятий з обліку із залишком", () => Product.FromDto(dto with { Status = "Discontinued" }));
+
+    RunStatusDemo();
+    RunWarehouseDemo();
+}
+
+static void RunStatusDemo()
+{
+    Console.WriteLine();
+    Console.WriteLine("=== Стани товару ===");
+    Product paint = Product.Create("P-004", "SKU-004", "Фарба водоемульсійна 10л", "шт", 36);
+    paint.Block();
+    Console.WriteLine(paint);
+    TryDo("видача заблокованого", () => paint.Issue(1));
+    TryDo("повторне блокування", () => paint.Block());
+    paint.Unblock();
+    TryDo("зняття з обліку із залишком", () => paint.Discontinue());
+    paint.Issue(36);
+    paint.Discontinue();
+    Console.WriteLine(paint);
+    TryDo("прихід знятого з обліку", () => paint.RegisterArrival(10));
+    TryDo("повернення знятого з обліку", () => paint.Unblock());
+}
+
+static void RunWarehouseDemo()
+{
+    Console.WriteLine();
+    Console.WriteLine("=== Правило на кілька сутностей: місткість складу ===");
+    Warehouse warehouse = Warehouse.Create("W-01", "Центральний склад", "шт", 200);
+    Product cement = Product.Create("P-001", "SKU-001", "Цемент М400 25кг", "шт", 120);
+    Product paint = Product.Create("P-004", "SKU-004", "Фарба водоемульсійна 10л", "шт", 36);
+    Product[] stored = [cement, paint];
+    Console.WriteLine(warehouse);
+
+    WarehouseService.Receive(warehouse, stored, paint, 40);
+    Console.WriteLine(paint);
+    TryDo("перевищення місткості", () => WarehouseService.Receive(warehouse, stored, cement, 10));
+    Console.WriteLine(cement);
+}
+
+static void PrintMovements(Product product)
+{
+    Console.WriteLine($"Рухів у журналі: {product.Movements.Count}");
+    foreach (StockMovement m in product.Movements)
+        Console.WriteLine($"  {m}");
+}
+
+// Виконує дію, яка має порушити правило, і друкує лише тип і повідомлення, без stack trace.
+static void TryDo(string title, Action action)
+{
+    try
+    {
+        action();
+        Console.WriteLine($"  {title}: виняток НЕ спрацював — інваріант відсутній!");
+    }
+    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+    {
+        Console.WriteLine($"  {title}: {ex.GetType().Name} — {ex.Message}");
+    }
+}
+
+static int RunProducts(string file, bool toDomain)
 {
     // Імпортер обирається за розширенням файлу.
     ImportResult<ProductDto>? result = Path.GetExtension(file).ToLowerInvariant() switch
@@ -41,6 +149,12 @@ static int RunProducts(string file)
         return 2;
     }
 
+    if (toDomain)
+    {
+        PrintDomain(ProductDomainMapper.ToDomain(result));
+        return 0;
+    }
+
     Console.WriteLine($"Завантажено записів: {result.Items.Count}");
     foreach (ProductDto p in result.Items.Take(5))
         Console.WriteLine($"  {p.Id,-6} {p.Sku,-10} {p.Name,-26} {p.Quantity,5} {p.Unit}");
@@ -53,6 +167,21 @@ static int RunProducts(string file)
 
     Console.WriteLine($"Статистика: {result.Stats}");
     return 0;
+}
+
+static void PrintDomain(ImportResult<Product> result)
+{
+    Console.WriteLine($"Створено сутностей: {result.Items.Count}");
+    foreach (Product p in result.Items)
+        Console.WriteLine($"  {p}");
+
+    if (result.Errors.Count > 0)
+    {
+        Console.WriteLine($"Відхилено записів: {result.Errors.Count}");
+        PrintErrors(result.Errors);
+    }
+
+    Console.WriteLine($"Статистика: {result.Stats}");
 }
 
 static int RunCatalog(string file)

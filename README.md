@@ -20,6 +20,7 @@ CrossApp/
     valid.csv                 лише коректні рядки
     sample.json               ті самі дані у форматі JSON (додаткове завдання)
     mixed.csv                 рядки двох видів: P — товар, W — склад (додаткове завдання)
+    domain.csv                записи, які парсер приймає, а домен відхиляє (лабораторна 4)
   src/
     Core/
       Core.csproj             class library, net8.0;net10.0
@@ -30,24 +31,50 @@ CrossApp/
         ImportResult.cs       ImportResult<T>(Items, Errors)
         ImportStats.cs        статистика імпорту одним рядком (додаткове завдання)
         CatalogImportResult.cs
+      Domain/
+        Product.cs            сутність: залишок, прихід і видача, інваріанти (лабораторна 4)
+        StockMovement.cs      запис журналу рухів товару
+        ProductStatus.cs      стани товару (додаткове завдання)
+        Warehouse.cs          склад з місткістю (додаткове завдання)
+      Services/
+        WarehouseService.cs   правило на кілька сутностей: місткість складу (додаткове завдання)
       Import/
         ProductCsvImporter.cs   Load(path) і приватний ParseLine: розбір рядка через switch
         ProductJsonImporter.cs  той самий результат із JSON (додаткове завдання)
         CatalogCsvImporter.cs   файл із префіксами P/W (додаткове завдання)
+        ProductDomainMapper.cs  ImportResult<ProductDto> → сутності + помилки (лабораторна 4)
     Cli/
       Cli.csproj              консольний застосунок, ProjectReference на Core
-      Program.cs              аргументи, виклик імпорту, вивід
+      Program.cs              сценарії домену, аргументи, виклик імпорту, вивід
 ```
 
 Залежність лише в один бік: **Cli → Core**. Правило проєкту: жодної бізнес-логіки в `Program.cs`. Розбір рядка файлу живе в `Core/Import`, бо його використовуватимуть сховище (тиждень 5), LINQ-звіти (тиждень 7) і тести (тиждень 8).
 
 ### Домовленості
 
-- Namespace: `Core`, `Core.Dto`, `Core.Import`. Скрізь file-scoped namespace (`namespace Core.Dto;`).
+- Namespace: `Core`, `Core.Domain`, `Core.Dto`, `Core.Import`, `Core.Services`. Скрізь file-scoped namespace (`namespace Core.Dto;`).
 - `Core/Dto/` — record-типи формату даних (цей тиждень). З тижня 5 вони стануть форматом зберігання.
 - `Core/Domain/` — сутності з поведінкою та інваріантами (тиждень 4).
 - `Core/Storage/` — реалізації сховищ (тиждень 5).
 - Порожній каталог git не зберігає, тому кожен каталог створюється разом з першим типом.
+
+## Доменна модель (лабораторна 4)
+
+Бізнес-правила живуть у `Core/Domain`, а не в Cli. Залишок товару змінюють лише `RegisterArrival` та `Issue`, а стан: `Block`, `Unblock`, `Discontinue`.
+
+**Інваріанти:**
+
+- ідентифікатор товару не порожній;
+- SKU не порожній (зберігається без пробілів по краях і у верхньому регістрі);
+- назва товару не порожня;
+- одиниця виміру не порожня;
+- залишок ніколи не від'ємний: ні під час створення, ні після видачі;
+- кількість приходу та видачі більша за нуль;
+- не можна видати більше, ніж є на складі;
+- прихід не може переповнити залишок (понад `int.MaxValue`);
+- заблокований товар не видається, знятий з обліку не приймається і не видається;
+- переходи між станами лише дозволені; зняти з обліку можна тільки з нульовим залишком;
+- сумарний залишок товарів не перевищує місткість складу (перевіряє `WarehouseService`).
 
 ## Формат вхідного файлу
 
@@ -63,7 +90,9 @@ CrossApp/
 
 ```bash
 dotnet build                                           # збірка всього solution
-dotnet run --project src/Cli                           # імпорт data/sample.csv
+dotnet run --project src/Cli                           # сценарії доменної моделі (успіх і порушення інваріантів)
+dotnet run --project src/Cli -- data/sample.csv        # імпорт CSV
+dotnet run --project src/Cli -- data/domain.csv --domain   # імпорт і перетворення на сутності
 dotnet run --project src/Cli -- data/valid.csv         # лише коректні рядки
 dotnet run --project src/Cli -- data/sample.json       # імпортер обирається за розширенням (.csv / .json)
 dotnet run --project src/Cli -- data/mixed.csv --catalog   # файл із рядками P і W
@@ -72,7 +101,7 @@ dotnet run --project src/Cli -- data/nope.csv ; echo $?    # неіснуючи�
 
 Код завершення: `0` — імпорт виконано (навіть якщо частину рядків пропущено), `1` — файл не знайдено, `2` — непідтримуване розширення або файл не вдалося прочитати.
 
-Вивід для `data/sample.csv` (кількість записів, перші 5, пропущені рядки з номерами, статистика; фактичний вивід запуску на цьому Mac):
+Вивід для `dotnet run --project src/Cli -- data/sample.csv` (кількість записів, перші 5, пропущені рядки з номерами, статистика; фактичний вивід запуску на цьому Mac):
 
 <!-- SAMPLE_OUTPUT_START -->
 ```text
@@ -194,3 +223,183 @@ dotnet run --project src/Cli
 Вивід для файлу з помилками (`data/sample.csv`) наведено вище, у розділі «Запуск». Рядки 12, 13 і 14 у `sample.csv` пошкоджено навмисно як тестові дані: мало колонок, нечислова кількість, порожній SKU.
 
 **Чому record, а не class:** рядок файлу це лише дані без власної поведінки, тому потрібні рівність за значеннями, незмінність (`init`) і копіювання через `with`, а не об'єкт зі станом і життєвим циклом.
+
+## Звіт (лабораторна 4)
+
+### Сутності та зв'язок між ними
+
+```text
+Product (товар із залишком)  1 ──── 0..*  StockMovement (рух: прихід або видача)
+```
+
+`Warehouse` (склад з місткістю) не зберігає товарів: список товарів складу передається в `WarehouseService` разом зі складом.
+
+`Product` володіє журналом рухів. Запис `StockMovement` з'являється лише після успішного приходу або видачі: конструктор `internal`, а список назовні віддається як `IReadOnlyList` через `AsReadOnly()`.
+
+### Таблиця інваріантів
+
+| Правило | Тип винятку | Метод, у якому перевіряється |
+|---|---|---|
+| Ідентифікатор не порожній | `ArgumentException` | `Product.Create` |
+| SKU не порожній | `ArgumentException` | `Product.Create` |
+| Назва не порожня | `ArgumentException` | `Product.Create` |
+| Одиниця виміру не порожня | `ArgumentException` | `Product.Create` |
+| Початковий залишок не від'ємний | `ArgumentOutOfRangeException` | `Product.Create` |
+| Кількість приходу більша за нуль | `ArgumentOutOfRangeException` | `Product.RegisterArrival` |
+| Кількість видачі більша за нуль | `ArgumentOutOfRangeException` | `Product.Issue` |
+| Не можна видати більше за залишок | `InvalidOperationException` | `Product.Issue` |
+| Прихід не переповнює залишок | `InvalidOperationException` | `Product.RegisterArrival` |
+| Знятий з обліку товар не приймається | `InvalidOperationException` | `Product.RegisterArrival` |
+| Видається лише активний товар | `InvalidOperationException` | `Product.Issue` |
+| Перехід між станами дозволений | `InvalidOperationException` | `Product.ChangeStatus` |
+| З обліку знімається лише товар без залишку | `InvalidOperationException` | `Product.ChangeStatus` |
+| Стан у DTO відомий | `ArgumentException` | `Product.FromDto` |
+| Ідентифікатор, назва, одиниця складу не порожні | `ArgumentException` | `Warehouse.Create` |
+| Місткість складу більша за нуль | `ArgumentOutOfRangeException` | `Warehouse.Create` |
+| Кількість приходу на склад більша за нуль | `ArgumentOutOfRangeException` | `WarehouseService.Receive` |
+| Товар обліковується на цьому складі, одиниці збігаються | `ArgumentException` | `WarehouseService.Receive` |
+| Місткість складу не перевищена | `InvalidOperationException` | `WarehouseService.Receive` |
+
+`FromDto` викликає `Create`, а стан відновлює через той самий `ChangeStatus`, тому дані проходять ті самі перевірки.
+
+### Фрагменти коду
+
+Фабричний метод (скорочено):
+
+```csharp
+public static Product Create(string id, string sku, string name, string unit, int quantity, string? note = null)
+{
+    if (string.IsNullOrWhiteSpace(sku))
+        throw new ArgumentException("SKU не може бути порожнім", nameof(sku));
+    if (quantity < 0)
+        throw new ArgumentOutOfRangeException(nameof(quantity), quantity,
+            "Початковий залишок не може бути від'ємним");
+    // решта перевірок
+
+    return new Product(id.Trim(), sku.Trim().ToUpperInvariant(), name.Trim(), unit.Trim(), quantity,
+        string.IsNullOrWhiteSpace(note) ? null : note.Trim());
+}
+```
+
+Метод зміни стану:
+
+```csharp
+public void Issue(int amount)
+{
+    if (amount <= 0)
+        throw new ArgumentOutOfRangeException(nameof(amount), amount,
+            "Кількість видачі має бути більшою за нуль");
+    if (Status != ProductStatus.Active)
+        throw new InvalidOperationException(
+            $"Не можна видати {amount}: товар {Sku} {Describe(Status)}");
+    if (amount > _quantity)
+        throw new InvalidOperationException(
+            $"Не можна видати {amount}: залишок {Sku} = {_quantity}");
+
+    ApplyMovement(MovementKind.Issue, amount, _quantity - amount);
+}
+```
+
+### Вивід консолі для обох сценаріїв
+
+`dotnet run --project src/Cli`
+
+```text
+=== Сценарій 1: успіх ===
+P-001 [SKU-001] Цемент М400 25кг — 100 шт
+P-001 [SKU-001] Цемент М400 25кг — 150 шт
+P-001 [SKU-001] Цемент М400 25кг — 120 шт
+Рухів у журналі: 2
+  прихід +50, залишок 150
+  видача -30, залишок 120
+
+=== Сценарій 2: порушення інваріантів ===
+  порожній ідентифікатор: ArgumentException — Ідентифікатор товару обов'язковий (Parameter 'id')
+  порожній SKU: ArgumentException — SKU не може бути порожнім (Parameter 'sku')
+  порожня назва: ArgumentException — Назва товару не може бути порожньою (Parameter 'name')
+  порожня одиниця виміру: ArgumentException — Одиниця виміру не може бути порожньою (Parameter 'unit')
+  від'ємний залишок: ArgumentOutOfRangeException — Початковий залишок не може бути від'ємним (Parameter 'quantity')
+Actual value was -5.
+  прихід 0 одиниць: ArgumentOutOfRangeException — Кількість приходу має бути більшою за нуль (Parameter 'amount')
+Actual value was 0.
+  видача -10 одиниць: ArgumentOutOfRangeException — Кількість видачі має бути більшою за нуль (Parameter 'amount')
+Actual value was -10.
+  видача більша за залишок: InvalidOperationException — Не можна видати 1000: залишок SKU-001 = 120
+  переповнення залишку: InvalidOperationException — Не можна прийняти 2147483647: залишок SKU-001 = 120, сума перевищить 2147483647
+
+Стан після всіх відмов не змінився:
+P-001 [SKU-001] Цемент М400 25кг — 120 шт
+Рухів у журналі: 2
+  прихід +50, залишок 150
+  видача -30, залишок 120
+
+=== ToDto / FromDto ===
+ProductDto { Id = P-001, Sku = SKU-001, Name = Цемент М400 25кг, Unit = шт, Quantity = 120, Note = , Status = Active }
+P-001 [SKU-001] Цемент М400 25кг — 120 шт
+P-001 [SKU-001] Цемент М400 25кг — 120 шт (заблокований)
+  пошкоджений DTO: ArgumentOutOfRangeException — Початковий залишок не може бути від'ємним (Parameter 'quantity')
+Actual value was -5.
+  невідомий стан у DTO: ArgumentException — Невідомий стан товару 'Lost' (Parameter 'dto')
+  знятий з обліку із залишком: InvalidOperationException — Не можна зняти з обліку товар SKU-001: залишок = 120
+
+=== Стани товару ===
+P-004 [SKU-004] Фарба водоемульсійна 10л — 36 шт (заблокований)
+  видача заблокованого: InvalidOperationException — Не можна видати 1: товар SKU-004 заблокований
+  повторне блокування: InvalidOperationException — Товар SKU-004: перехід зі стану «заблокований» у стан «заблокований» неможливий
+  зняття з обліку із залишком: InvalidOperationException — Не можна зняти з обліку товар SKU-004: залишок = 36
+P-004 [SKU-004] Фарба водоемульсійна 10л — 0 шт (знятий з обліку)
+  прихід знятого з обліку: InvalidOperationException — Не можна прийняти 10: товар SKU-004 знятий з обліку
+  повернення знятого з обліку: InvalidOperationException — Товар SKU-004: перехід зі стану «знятий з обліку» у стан «активний» неможливий
+
+=== Правило на кілька сутностей: місткість складу ===
+W-01 Центральний склад, місткість 200 шт
+P-004 [SKU-004] Фарба водоемульсійна 10л — 76 шт
+  перевищення місткості: InvalidOperationException — Не можна прийняти 10 шт: на складі W-01 зайнято 196 із 200
+P-001 [SKU-001] Цемент М400 25кг — 120 шт
+```
+
+### Чим DTO відрізняється від сутності
+
+`ProductDto` це формат даних: він переносить значення з файлу і в майбутньому у сховище, тому може містити будь-що, зокрема від'ємну кількість. `Product` захищає правила: його не можна створити в некоректному стані, а залишок змінюється лише через методи. Один тип замість двох не підходить, бо десеріалізатору потрібно вільно заповнювати поля, а сутність саме це забороняє. Зв'язок між ними: `ToDto` / `FromDto`. Журнал рухів у DTO не входить, тому після відновлення він порожній.
+
+### Додаткові завдання
+
+**1. Імпорт у сутності.** `ProductDomainMapper.ToDomain` бере `ImportResult<ProductDto>` і повертає сутності разом із переліком відхилених записів. Приклад `data/domain.csv`: порожній `id` та порожню одиницю виміру CSV-парсер пропускає, а домен відхиляє.
+
+`dotnet run --project src/Cli -- data/domain.csv --domain`
+
+```text
+Створено сутностей: 2
+  P-001 [SKU-001] Цемент М400 25кг — 120 шт
+  P-004 [SKU-004] Фарба водоемульсійна 10л — 36 шт
+Відхилено записів: 3
+  ! рядок 6: кількість '-3' не є невід'ємним числом
+  ! запис id='', sku='SKU-002': Ідентифікатор товару обов'язковий (Parameter 'id')
+  ! запис id='P-003', sku='SKU-003': Одиниця виміру не може бути порожньою (Parameter 'unit')
+Статистика: усього 5 / прийнято 2 / пропущено 3 / помилок 60.0%
+```
+
+**2. Правило на дві сутності.** `WarehouseService.Receive` не дає прийняти товар, якщо сумарний залишок перевищить місткість складу. Правило не належить жодній сутності: `Product` не знає про інші товари, а `Warehouse` їх не зберігає. Щоб перевірити правило, потрібен увесь список товарів складу, тому такі правила виносять у сервіс, який (з тижня 5) бере цей список зі сховища.
+
+Обмеження поточної версії: прямий виклик `product.RegisterArrival` обходить перевірку місткості, а повноту списку `stored` забезпечує той, хто викликає сервіс. Склад вимірюється в одній одиниці, і `Warehouse` поки не має мапінгу в DTO.
+
+**3. Явний стан.** `enum ProductStatus` і switch expression у `Product.ChangeStatus`:
+
+| Із стану | Дозволено перейти |
+|---|---|
+| `Active` | `Blocked`, `Discontinued` (лише з нульовим залишком) |
+| `Blocked` | `Active`, `Discontinued` (лише з нульовим залишком) |
+| `Discontinued` | нікуди, це кінцевий стан |
+
+```csharp
+bool allowed = (Status, target) switch
+{
+    (ProductStatus.Active, ProductStatus.Blocked) => true,
+    (ProductStatus.Blocked, ProductStatus.Active) => true,
+    (ProductStatus.Active or ProductStatus.Blocked, ProductStatus.Discontinued) => true,
+    _ => false
+};
+```
+
+Стан зберігається в `ProductDto.Status` рядком; якщо поля немає (наприклад, у CSV), товар вважається активним.
+

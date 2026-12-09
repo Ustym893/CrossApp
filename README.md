@@ -21,10 +21,18 @@ CrossApp/
     sample.json               ті самі дані у форматі JSON (додаткове завдання)
     mixed.csv                 рядки двох видів: P — товар, W — склад (додаткове завдання)
     domain.csv                записи, які парсер приймає, а домен відхиляє (лабораторна 4)
+    (catalog.json             з'являється біля зібраної програми, у bin/.../data, під час запуску з --file; не комітиться)
   src/
     Core/
       Core.csproj             class library, net8.0;net10.0
       EnvironmentInfo.cs      інформація про середовище (лабораторна 2)
+      SampleData.cs           18 початкових товарів для демонстрації (лабораторна 5)
+      Abstractions/
+        ICatalogStore.cs      контракт сховища: List, GetById, Add, Update, Remove (лабораторна 5)
+      Storage/
+        InMemoryCatalogStore.cs   сховище в пам'яті (Dictionary)
+        FileCatalogStore.cs       сховище у файлі JSON: кеш + запис на диск після кожної зміни
+        CachingCatalogStore.cs    декоратор з кешем над будь-яким сховищем (додаткове завдання)
       Dto/
         ProductDto.cs         record товару
         WarehouseDto.cs       record складу (додаткове завдання)
@@ -38,6 +46,7 @@ CrossApp/
         Warehouse.cs          склад з місткістю (додаткове завдання)
       Services/
         WarehouseService.cs   правило на кілька сутностей: місткість складу (додаткове завдання)
+        CatalogService.cs     бізнес-операції над каталогом; залежить лише від ICatalogStore (лабораторна 5)
       Import/
         ProductCsvImporter.cs   Load(path) і приватний ParseLine: розбір рядка через switch
         ProductJsonImporter.cs  той самий результат із JSON (додаткове завдання)
@@ -45,17 +54,18 @@ CrossApp/
         ProductDomainMapper.cs  ImportResult<ProductDto> → сутності + помилки (лабораторна 4)
     Cli/
       Cli.csproj              консольний застосунок, ProjectReference на Core
-      Program.cs              сценарії домену, аргументи, виклик імпорту, вивід
+      Program.cs              composition root (вибір сховища за аргументами), сценарії, імпорт, вивід
+      StoreFactory.cs         варіант вибору сховища в окремому класі (додаткове завдання)
 ```
 
 Залежність лише в один бік: **Cli → Core**. Правило проєкту: жодної бізнес-логіки в `Program.cs`. Розбір рядка файлу живе в `Core/Import`, бо його використовуватимуть сховище (тиждень 5), LINQ-звіти (тиждень 7) і тести (тиждень 8).
 
 ### Домовленості
 
-- Namespace: `Core`, `Core.Domain`, `Core.Dto`, `Core.Import`, `Core.Services`. Скрізь file-scoped namespace (`namespace Core.Dto;`).
+- Namespace: `Core`, `Core.Abstractions`, `Core.Domain`, `Core.Dto`, `Core.Import`, `Core.Services`, `Core.Storage`. Скрізь file-scoped namespace (`namespace Core.Dto;`).
 - `Core/Dto/` — record-типи формату даних (цей тиждень). З тижня 5 вони стануть форматом зберігання.
 - `Core/Domain/` — сутності з поведінкою та інваріантами (тиждень 4).
-- `Core/Storage/` — реалізації сховищ (тиждень 5).
+- `Core/Abstractions/` — інтерфейси (контракти), `Core/Storage/` — реалізації сховищ (тиждень 5).
 - Порожній каталог git не зберігає, тому кожен каталог створюється разом з першим типом.
 
 ## Доменна модель (лабораторна 4)
@@ -90,7 +100,11 @@ CrossApp/
 
 ```bash
 dotnet build                                           # збірка всього solution
-dotnet run --project src/Cli                           # сценарії доменної моделі (успіх і порушення інваріантів)
+dotnet run --project src/Cli                           # лабораторна 5: сховище в пам'яті, сервіс, відмови
+dotnet run --project src/Cli -- --file                 # те саме, але дані у файлі catalog.json (накопичуються)
+dotnet run --project src/Cli -- --cache                # декоратор з кешем над обраним сховищем
+dotnet run --project src/Cli -- --factory --file       # вибір сховища через StoreFactory
+dotnet run --project src/Cli -- --lab4                 # сценарії доменної моделі (лабораторна 4)
 dotnet run --project src/Cli -- data/sample.csv        # імпорт CSV
 dotnet run --project src/Cli -- data/domain.csv --domain   # імпорт і перетворення на сутності
 dotnet run --project src/Cli -- data/valid.csv         # лише коректні рядки
@@ -302,7 +316,7 @@ public void Issue(int amount)
 
 ### Вивід консолі для обох сценаріїв
 
-`dotnet run --project src/Cli`
+`dotnet run --project src/Cli -- --lab4` (з лабораторної 5 запуск без аргументів показує сценарій сховища)
 
 ```text
 === Сценарій 1: успіх ===
@@ -402,4 +416,189 @@ bool allowed = (Status, target) switch
 ```
 
 Стан зберігається в `ProductDto.Status` рядком; якщо поля немає (наприклад, у CSV), товар вважається активним.
+
+## Звіт (лабораторна 5)
+
+### Інтерфейс і його методи
+
+`ICatalogStore` (`Core/Abstractions`) описує лише те, що потрібно сервісу:
+
+| Метод | Навіщо |
+|---|---|
+| `IReadOnlyList<Product> List()` | показати всі записи; `IReadOnlyList`, щоб зовнішній код не міняв сховище в обхід `Add/Update/Remove` |
+| `Product? GetById(string id)` | знайти запис; `null`, якщо його немає |
+| `void Add(Product item)` | додати новий запис; дубль `id` відхиляється |
+| `void Update(Product item)` | зберегти змінений запис (після `Receive`, `Issue`) |
+| `bool Remove(string id)` | видалити; `false`, якщо такого запису не було |
+
+У контракті немає `Save` чи `Flush`: це особливості файлу, і сервіс про них знати не повинен.
+
+### Дві реалізації
+
+| | `InMemoryCatalogStore` | `FileCatalogStore` |
+|---|---|---|
+| Де живуть дані | `Dictionary<string, Product>` | кеш у пам'яті + файл JSON |
+| Початкові дані | через конструктор (`SampleData.Products()`) | з файлу, якщо він є (читається при першому зверненні) |
+| Запис | лише в пам'ять | `Flush` після кожного `Add/Update/Remove` |
+| Після завершення програми | дані зникають | дані лишаються |
+| Формат | немає | масив `ProductDto` у JSON, `WriteIndented = true` |
+
+Шлях до файлу: `Path.Combine(AppContext.BaseDirectory, "data", "catalog.json")`, тобто каталог `data` біля зібраної програми (`src/Cli/bin/Debug/net10.0/data/catalog.json`), а не корінь репозиторію. На диск іде `ProductDto`, а не сутність: `Product` має приватні сеттери та інваріанти, тому мапінг робить `product.ToDto()` і `Product.FromDto(dto)`. Журнал рухів у DTO не входить, тому після завантаження з файлу він порожній.
+
+### Схема залежностей
+
+```text
+Cli (Program.cs)  →  CatalogService  →  ICatalogStore  ←  InMemoryCatalogStore
+                                                      ←  FileCatalogStore
+                                                      ←  CachingCatalogStore (обгортає будь-яке з двох)
+```
+
+`Core` не посилається на `Cli`. Сервіс бачить лише інтерфейс. Конкретні класи створює тільки `Program.cs` (і варіант з `StoreFactory` у тому ж проєкті Cli).
+
+### Composition root (`src/Cli/Program.cs`)
+
+```csharp
+bool useFile = cliArgs.Contains("--file");
+string dataPath = Path.Combine(AppContext.BaseDirectory, "data", "catalog.json");
+
+ICatalogStore baseStore = useFile
+    ? new FileCatalogStore(dataPath)
+    : new InMemoryCatalogStore(SampleData.Products());
+store = useCache ? new CachingCatalogStore(baseStore) : baseStore;
+
+var service = new CatalogService(store);
+```
+
+Бібліотеку `Microsoft.Extensions.DependencyInjection` не підключено: контейнер з'явиться на тижні 10 разом з Api.
+
+### Сервіс і сценарій
+
+`CatalogService(ICatalogStore store)` має операції `Add`, `Receive`, `Issue`, `All`, `Find`, `Search`, `ReceiveWithCapacity`. `Receive` і `Issue` беруть товар зі сховища (`GetById`), викликають метод сутності з тижня 4 (він перевіряє інваріанти) і зберігають результат (`Update`). Якщо запису немає, кидається `InvalidOperationException("Немає запису з id=...")`.
+
+Сценарій у `Program.cs`: додати товар, прийняти, видати, показати список, знайти за id, пошук за умовою. Потім відмови: дубль `id`, прийом на неіснуючий `id`, видача більша за залишок. Помилки перехоплює `TryDo` і друкує тип та повідомлення без stack trace.
+
+<!-- LAB5_OUTPUT_START -->
+Вивід `dotnet run --project src/Cli` (режим пам'яті; дані зникають після виходу). Фактичний вивід запуску на цьому Mac, id нового товару щоразу різний:
+
+```text
+Сховище: InMemoryCatalogStore
+
+=== Сценарій 1: додати, прийняти, видати, знайти ===
+Додано: 1c64fae5 [SKU-101] Кабель UTP cat6 — 50 м
+Після приходу 25: 1c64fae5 [SKU-101] Кабель UTP cat6 — 75 м
+Після видачі 10: 1c64fae5 [SKU-101] Кабель UTP cat6 — 65 м
+
+=== Список (19) ===
+  P-001    SKU-001    Цемент М400 25кг             120 шт
+  P-002    SKU-002    Пісок будівельний             18 т
+  P-003    SKU-003    Цегла червона               4200 шт
+  P-004    SKU-004    Фарба водоемульсійна 10л      36 шт
+  P-005    SKU-005    Шпаклівка фінішна            250 кг
+  P-006    SKU-006    Кабель ВВГ 3x2.5             300 м
+  P-007    SKU-007    Труба ПВХ 50мм               150 м
+  P-008    SKU-008    Цвяхи 100мм                   40 кг
+  P-009    SKU-009    Шурупи 4x40                   85 уп
+  P-010    SKU-010    Плитка керамічна 30x30        96 м2
+  P-011    SKU-011    Гіпсокартон 12.5мм            64 шт
+  P-012    SKU-012    Клей для плитки 25кг          48 шт
+  P-013    SKU-013    Ґрунтовка 5л                  22 шт
+  P-014    SKU-014    Шпаклівка стартова 20кг       31 шт
+  P-015    SKU-015    Перфоратор                     6 шт
+  P-016    SKU-016    Кутова шліфмашина              9 шт
+  P-017    SKU-017    Рукавиці робочі              200 пар
+  P-018    SKU-018    Лампа LED 10Вт               150 шт
+  1c64fae5 SKU-101    Кабель UTP cat6               65 м
+
+=== Пошук за умовою (Func<Product, bool>): залишок менше 40 ===
+  P-002 [SKU-002] Пісок будівельний — 18 т
+  P-004 [SKU-004] Фарба водоемульсійна 10л — 36 шт
+  P-013 [SKU-013] Ґрунтовка 5л — 22 шт
+  P-014 [SKU-014] Шпаклівка стартова 20кг — 31 шт
+  P-015 [SKU-015] Перфоратор — 6 шт
+  P-016 [SKU-016] Кутова шліфмашина — 9 шт
+
+=== Сценарій 2: відмови ===
+  дубль id: InvalidOperationException — Запис з id=1c64fae5 уже існує.
+  прийом на неіснуючий id: InvalidOperationException — Немає запису з id=NO-SUCH.
+  видача більша за залишок: InvalidOperationException — Не можна видати 1000: залишок SKU-101 = 65
+
+=== Місткість складу: список товарів сервіс бере зі сховища сам ===
+W-01 Центральний склад, місткість 200 шт
+P-004 [SKU-004] Фарба водоемульсійна 10л — 76 шт
+  перевищення місткості: InvalidOperationException — Не можна прийняти 10 шт: на складі W-01 зайнято 196 із 200
+P-001 [SKU-001] Цемент М400 25кг — 120 шт
+```
+
+Вивід `dotnet run --project src/Cli -- --file`, перший запуск (файлу ще не було, у ньому лише додані цим запуском записи):
+
+```text
+Сховище: FileCatalogStore
+Файл даних: /Users/ustym/Desktop/labs/КПП/кпп(4)/CrossApp/src/Cli/bin/Debug/net10.0/data/catalog.json
+
+=== Сценарій 1: додати, прийняти, видати, знайти ===
+Додано: 2d9edb94 [SKU-101] Кабель UTP cat6 — 50 м
+Після приходу 25: 2d9edb94 [SKU-101] Кабель UTP cat6 — 75 м
+Після видачі 10: 2d9edb94 [SKU-101] Кабель UTP cat6 — 65 м
+
+=== Список (1) ===
+  2d9edb94 SKU-101    Кабель UTP cat6               65 м
+```
+
+Другий запуск з `--file`: файл `catalog.json` уже існує, попередній запис на місці, до нього додався новий:
+
+```text
+Сховище: FileCatalogStore
+Файл даних: /Users/ustym/Desktop/labs/КПП/кпп(4)/CrossApp/src/Cli/bin/Debug/net10.0/data/catalog.json
+
+=== Сценарій 1: додати, прийняти, видати, знайти ===
+Додано: 718b4217 [SKU-101] Кабель UTP cat6 — 50 м
+Після приходу 25: 718b4217 [SKU-101] Кабель UTP cat6 — 75 м
+Після видачі 10: 718b4217 [SKU-101] Кабель UTP cat6 — 65 м
+
+=== Список (2) ===
+  2d9edb94 SKU-101    Кабель UTP cat6               65 м
+  718b4217 SKU-101    Кабель UTP cat6               65 м
+```
+
+Фрагмент `catalog.json` (кирилиця екранована як `\uXXXX`, це штатна поведінка `System.Text.Json`):
+
+```json
+[
+  {
+    "Id": "2d9edb94",
+    "Sku": "SKU-101",
+    "Name": "\u041A\u0430\u0431\u0435\u043B\u044C UTP cat6",
+    "Unit": "\u043C",
+    "Quantity": 65,
+    "Note": null,
+    "Status": "Active"
+  },
+  ...
+```
+
+З `--cache` останній рядок виводу: `Кеш: звернень до внутрішнього сховища = 1`, тобто кеш під час усього сценарію один раз прочитав внутрішнє сховище.
+<!-- LAB5_OUTPUT_END -->
+
+### Що зміниться на тижні 11, коли з'явиться база даних
+
+`CatalogService`, `Product` і `ProductDto` не змінюються. З'явиться новий клас сховища на Entity Framework Core (наприклад, `DbCatalogStore : ICatalogStore`) і замість шляху до файлу в `Program.cs` буде рядок підключення до БД. Єдине місце, яке зміниться, це вибір реалізації в composition root. Саме для цього контракт винесено в інтерфейс.
+
+### Додаткові завдання лабораторної 5
+
+1. **Декоратор `CachingCatalogStore`** приймає інше сховище в конструкторі й сам реалізує `ICatalogStore`. Читання він обслуговує з власного кешу, а запис передає внутрішньому сховищу. Властивість `InnerReads` показує, скільки разів кеш звертався до внутрішнього сховища (один раз, при першому читанні). Запуск: `-- --cache`. `FileCatalogStore` уже має власний кеш, тому над ним декоратор дублює кешування: вправа показує патерн, а справжня користь від нього буде над повільнішим сховищем.
+2. **Пошук `Search(Func<Product, bool> predicate)`**: умову пошуку передає той, хто викликає (у демонстрації `x => x.Quantity < 40`). Це підготовка до LINQ на тижнях 6 і 7.
+3. **`StoreFactory.Create(args)`** (`Cli/StoreFactory.cs`) робить той самий вибір, що й `Program.cs`. Запуск: `-- --factory`. Порівняння: з фабрикою `Program.cs` коротший, а вибір сховища можна перевикористати; без фабрики весь вибір видно в одному місці. Фабрика лежить у Cli, а не в Core, бо конкретні сховища мають створюватися лише в composition root.
+
+### Зміни, які зроблено в зв'язку з відомими обмеженнями лабораторної 4
+
+- Список товарів для перевірки місткості тепер бере сам сервіс зі сховища: `CatalogService.ReceiveWithCapacity` (раніше його передавав той, хто викликає `WarehouseService`).
+- Сценарії лабораторної 4 тепер запускаються через `--lab4`, бо запуск без аргументів показує сценарій лабораторної 5.
+
+### Обмеження
+
+- `CatalogService.Receive` викликає `product.RegisterArrival` напряму і місткість складу не перевіряє; прихід з перевіркою місткості йде через `ReceiveWithCapacity`.
+- `Update` у сховищах не перевіряє, що запис існує: сервіс вже перевірив це через `GetById`.
+- Журнал рухів не зберігається у файлі (його немає в `ProductDto`).
+- Кирилиця у `catalog.json` записується як `\uXXXX`: це штатне екранування `System.Text.Json`, налаштуємо на тижні 9.
+- Склад вимірюється в одній одиниці виміру, `Warehouse` не має мапінгу в DTO.
 

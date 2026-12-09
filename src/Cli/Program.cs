@@ -1,16 +1,22 @@
 using System.Text;
+using Cli;
+using Core;
+using Core.Abstractions;
 using Core.Domain;
 using Core.Dto;
 using Core.Import;
 using Core.Services;
+using Core.Storage;
 
 Console.OutputEncoding = Encoding.UTF8;
 
-// Без аргументів: сценарії доменної моделі (лабораторна 4).
-// З аргументами: імпорт файлу (лабораторна 3). Прапорці:
-//   --catalog  файл з рядками двох видів: P — товар, W — склад;
-//   --domain   після імпорту перетворити записи на сутності Product.
-if (args.Length == 0)
+// Режими запуску:
+//   без аргументів або з --file / --cache / --factory — сценарій лабораторної 5 (сервіс + сховище);
+//   --lab4     сценарії доменної моделі (лабораторна 4);
+//   файл або --catalog / --domain — імпорт файлу (лабораторна 3). Прапорці імпорту:
+//     --catalog  файл з рядками двох видів: P — товар, W — склад;
+//     --domain   після імпорту перетворити записи на сутності Product.
+if (args.Contains("--lab4"))
 {
     RunDomainDemo();
     return 0;
@@ -18,6 +24,14 @@ if (args.Length == 0)
 
 bool useCatalog = args.Contains("--catalog");
 bool useDomain = args.Contains("--domain");
+bool hasFileArgument = args.Any(a => !a.StartsWith("--"));
+
+if (!hasFileArgument && !useCatalog && !useDomain)
+{
+    RunStoreScenario(args);
+    return 0;
+}
+
 string path = args.FirstOrDefault(a => !a.StartsWith("--")) ?? Path.Combine("data", "sample.csv");
 
 if (!File.Exists(path))
@@ -34,6 +48,81 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 {
     Console.WriteLine($"Не вдалося прочитати файл {Path.GetFullPath(path)}: {ex.Message}");
     return 2;
+}
+
+// Лабораторна 5. Це composition root: єдине місце, де створюються конкретні сховища
+// і де їх передають у сервіс. Сервіс бачить лише інтерфейс ICatalogStore.
+static void RunStoreScenario(string[] cliArgs)
+{
+    bool useFile = cliArgs.Contains("--file");
+    bool useCache = cliArgs.Contains("--cache");
+    bool useFactory = cliArgs.Contains("--factory");
+    string dataPath = Path.Combine(AppContext.BaseDirectory, "data", "catalog.json");
+
+    ICatalogStore store;
+    if (useFactory)
+    {
+        store = StoreFactory.Create(cliArgs); // варіант з фабрикою (додаткове завдання)
+    }
+    else
+    {
+        ICatalogStore baseStore = useFile
+            ? new FileCatalogStore(dataPath)
+            : new InMemoryCatalogStore(SampleData.Products());
+        store = useCache ? new CachingCatalogStore(baseStore) : baseStore;
+    }
+
+    var service = new CatalogService(store);
+
+    Console.WriteLine($"Сховище: {store.GetType().Name}");
+    if (useFile)
+        Console.WriteLine($"Файл даних: {dataPath}");
+
+    Console.WriteLine();
+    Console.WriteLine("=== Сценарій 1: додати, прийняти, видати, знайти ===");
+    Product created = service.Add("SKU-101", "Кабель UTP cat6", "м", 50);
+    Console.WriteLine($"Додано: {created}");
+    service.Receive(created.Id, 25);
+    Console.WriteLine($"Після приходу 25: {service.Find(created.Id)}");
+    service.Issue(created.Id, 10);
+    Console.WriteLine($"Після видачі 10: {service.Find(created.Id)}");
+
+    Console.WriteLine();
+    Console.WriteLine($"=== Список ({service.All().Count}) ===");
+    foreach (Product p in service.All())
+        Console.WriteLine($"  {p.Id,-8} {p.Sku,-10} {p.Name,-26} {p.Quantity,5} {p.Unit}");
+
+    Console.WriteLine();
+    Console.WriteLine("=== Пошук за умовою (Func<Product, bool>): залишок менше 40 ===");
+    foreach (Product p in service.Search(x => x.Quantity < 40))
+        Console.WriteLine($"  {p}");
+
+    Console.WriteLine();
+    Console.WriteLine("=== Сценарій 2: відмови ===");
+    TryDo("дубль id", () => store.Add(Product.Create(created.Id, "SKU-102", "Дублікат", "шт", 1)));
+    TryDo("прийом на неіснуючий id", () => service.Receive("NO-SUCH", 5));
+    TryDo("видача більша за залишок", () => service.Issue(created.Id, 1000));
+
+    Console.WriteLine();
+    Console.WriteLine("=== Місткість складу: список товарів сервіс бере зі сховища сам ===");
+    Warehouse warehouse = Warehouse.Create("W-01", "Центральний склад", "шт", 200);
+    Product[] seed =
+    [
+        Product.Create("P-001", "SKU-001", "Цемент М400 25кг", "шт", 120),
+        Product.Create("P-004", "SKU-004", "Фарба водоемульсійна 10л", "шт", 36)
+    ];
+    var warehouseService = new CatalogService(new InMemoryCatalogStore(seed));
+    Console.WriteLine(warehouse);
+    warehouseService.ReceiveWithCapacity(warehouse, "P-004", 40);
+    Console.WriteLine(warehouseService.Find("P-004"));
+    TryDo("перевищення місткості", () => warehouseService.ReceiveWithCapacity(warehouse, "P-001", 10));
+    Console.WriteLine(warehouseService.Find("P-001"));
+
+    if (store is CachingCatalogStore caching)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"Кеш: звернень до внутрішнього сховища = {caching.InnerReads}");
+    }
 }
 
 static void RunDomainDemo()
